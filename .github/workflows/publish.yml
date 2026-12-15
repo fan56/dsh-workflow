@@ -18,7 +18,7 @@ jobs:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org/
 
-      - name: Install dsh CLI (pinned closure 0.3.0-rc.1 — no dist-tag float, no fallback)
+      - name: Install dsh CLI (pinned closure 0.3.0-rc.2 — no dist-tag float, no fallback)
         run: |
           # The supported dsh host is an explicit constant, NOT derived from
           # package.json and never floated across dist-tags: dsh `latest`/`next`
@@ -27,7 +27,7 @@ jobs:
           # SUPPORTED must land in the SAME PR that adapts the source to the
           # new host closure (this workflow compiles, tests and boot-smokes
           # against it). Policy (2026-12-12): rolling is retired.
-          SUPPORTED='0.3.0-rc.1'
+          SUPPORTED='0.3.0-rc.2'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
@@ -67,11 +67,34 @@ jobs:
           echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
 
-      - name: Link dsh closure types
-        run: node scripts/link-dsh-closure.mjs
-
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+
+      # HOST_CLOSURE_ASSERT (oldfox round 3 / D): link AFTER npm install (install can overwrite
+      # the @deepseek-ai/* entries), then assert fail-closed that the resolved closure is rc.2 everywhere.
+      - name: Link dsh closure types and assert rc.2 closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "DSH_CLOSURE_DIR=${DSH_CLOSURE_DIR:?missing DSH_CLOSURE_DIR from host install}"
+          node scripts/link-dsh-closure.mjs
+          node - <<'NODE'
+          const fs = require('node:fs'), path = require('node:path')
+          const expected = '0.3.0-rc.2'
+          const scope = path.join(process.cwd(), 'node_modules/@deepseek-ai')
+          let count = 0; const bad = []
+          for (const name of fs.readdirSync(scope)) {
+            if (name !== 'dsh' && !name.startsWith('dsh-')) continue
+            count++
+            const pkg = path.join(scope, name, 'package.json')
+            const v = fs.existsSync(pkg) ? JSON.parse(fs.readFileSync(pkg, 'utf8')).version : '<missing>'
+            if (v !== expected) bad.push(`${name}@${v}`)
+          }
+          const resolved = require(path.join(process.cwd(), 'node_modules/@deepseek-ai/dsh/package.json')).version
+          console.log(`CLOSURE_ASSERT: resolved-dsh=${resolved} dsh*=${count} non-rc2=${bad.length}`)
+          if (resolved !== expected || count === 0 || bad.length) { console.error('CLOSURE_ASSERT: FAIL ' + bad.slice(0, 10).join(', ')); process.exit(1) }
+          console.log('HOST_CLOSURE_ASSERT: PASS')
+          NODE
 
       # Gate the release on the same checks CI runs per push.
       - name: Typecheck
