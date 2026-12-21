@@ -22,7 +22,8 @@
     "lib",
     "scripts",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "icon.svg"
   ],
   "scripts": {
     "link-closure": "node scripts/link-dsh-closure.mjs",
@@ -88,6 +89,8 @@
     "./tui-overlay": {
       "types": "./lib/tui-overlay.d.ts",
       "default": "./lib/tui-overlay.js"
-    }
-  }
+    },
+    "./package.json": "./package.json"
+  },
+  "icon": "./icon.svg"
 }
