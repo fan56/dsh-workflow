@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "dsh-workflow",
+    "description": "dsh 声明式 YAML 工作流：具名、可评审、可断点续跑的流水线。",
+    "detail": "detail/DETAIL.zh.md"
+  }
+}

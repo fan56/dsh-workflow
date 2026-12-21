@@ -1,7 +1,7 @@
 {
   "name": "@aiwayds/dsh-workflow",
   "version": "0.2.5",
-  "description": "dsh plugin: declarative YAML workflows — durable daily pipelines (release waves, migration waves, inspections) over the host's own subagent/jobs primitives",
+  "description": "Declarative YAML workflows for dsh: named, reviewable, resumable pipelines.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -22,7 +22,11 @@
     "lib",
     "scripts",
     "cordis.patch.yml",
+    "locale/*.json",
+    "detail",
+    "skills",
     "README.md",
+    "README.zh.md",
     "icon.svg"
   ],
   "scripts": {
@@ -90,6 +94,7 @@
       "types": "./lib/tui-overlay.d.ts",
       "default": "./lib/tui-overlay.js"
     },
+    "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "icon": "./icon.svg"
