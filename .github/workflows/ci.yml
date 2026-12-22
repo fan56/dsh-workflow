@@ -30,9 +30,9 @@ jobs:
       # Typechecking imports @deepseek-ai/* from the global dsh closure via
       # scripts/link-dsh-closure.mjs. A pristine runner has none, so install
       # the public CLI first — it carries the closure the linker resolves.
-      # The supported dsh host is an explicit constant (0.3.0-rc.2); it is
+      # The supported dsh host is an explicit constant (0.3.0-rc.4); it is
       # never floated across dist-tags.
-      - name: Install dsh CLI (pinned closure 0.3.0-rc.2 — no dist-tag float, no fallback)
+      - name: Install dsh CLI (pinned closure 0.3.0-rc.4 — no dist-tag float, no fallback)
         run: |
           # The supported dsh host is an explicit constant, NOT derived from
           # package.json and never floated across dist-tags: dsh `latest`/`next`
@@ -41,7 +41,7 @@ jobs:
           # SUPPORTED must land in the SAME PR that adapts the source to the
           # new host closure (this workflow compiles, tests and boot-smokes
           # against it). Policy (2026-12-12): rolling is retired.
-          SUPPORTED='0.3.0-rc.2'
+          SUPPORTED='0.3.0-rc.4'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
