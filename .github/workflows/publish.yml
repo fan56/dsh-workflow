@@ -18,7 +18,7 @@ jobs:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org/
 
-      - name: Install dsh CLI (pinned closure 0.3.0-rc.2 — no dist-tag float, no fallback)
+      - name: Install dsh CLI (pinned closure 0.3.0-rc.4 — no dist-tag float, no fallback)
         run: |
           # The supported dsh host is an explicit constant, NOT derived from
           # package.json and never floated across dist-tags: dsh `latest`/`next`
@@ -27,7 +27,7 @@ jobs:
           # SUPPORTED must land in the SAME PR that adapts the source to the
           # new host closure (this workflow compiles, tests and boot-smokes
           # against it). Policy (2026-12-12): rolling is retired.
-          SUPPORTED='0.3.0-rc.2'
+          SUPPORTED='0.3.0-rc.4'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
@@ -71,8 +71,8 @@ jobs:
         run: npm install --no-audit --no-fund
 
       # HOST_CLOSURE_ASSERT (oldfox round 3 / D): link AFTER npm install (install can overwrite
-      # the @deepseek-ai/* entries), then assert fail-closed that the resolved closure is rc.2 everywhere.
-      - name: Link dsh closure types and assert rc.2 closure
+      # the @deepseek-ai/* entries), then assert fail-closed that the resolved closure is rc.4 everywhere.
+      - name: Link dsh closure types and assert rc.4 closure
         shell: bash
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
           node scripts/link-dsh-closure.mjs
           node - <<'NODE'
           const fs = require('node:fs'), path = require('node:path')
-          const expected = '0.3.0-rc.2'
+          const expected = '0.3.0-rc.4'
           const scope = path.join(process.cwd(), 'node_modules/@deepseek-ai')
           let count = 0; const bad = []
           for (const name of fs.readdirSync(scope)) {
