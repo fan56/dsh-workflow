@@ -82,9 +82,9 @@ export function apply(context: CommandHost, rawConfig?: WorkflowConfig): void {
   context.effect(() => {
     const disposer = context.systemPrompt.section({
     name: 'dsh-workflow:usage',
-    // Anchor next to the native workflow tool's guidance section (same
-    // family of intent — the model reads them as one block).
-    order: context.systemPrompt.getSectionOrder('TOOL_WORKFLOW'),
+    // Anchor next to the native subagent tool's guidance section (TOOL_WORKFLOW
+    // was removed in dsh 0.3.0-rc.3 / 0.4.0).
+    order: context.systemPrompt.getSectionOrder('TOOL_SUBAGENT'),
     text: [
       '## dsh-workflow (durable YAML workflows)',
       'The /workflow command family runs DECLARATIVE YAML workflows that fan out subagents — durable, resumable pipelines (release waves, research sweeps, recurring checks).',

@@ -54,7 +54,6 @@ export interface DispatchHost extends CompositionHost {
       prompt: Array<{ type: string; text: string }>
       parent: Agent
       agentOptions?: { model?: string; reasoningEffort?: string }
-      outputSchema?: Record<string, unknown>
       maxDepth?: number
       /** Required on the 0.2.2-rc.2 line (dsh-subagent types.d.ts:37 —
        * `readonly signal: AbortSignal` on the flattened
@@ -64,7 +63,7 @@ export interface DispatchHost extends CompositionHost {
       delivery: 'parent' | 'caller'
     }): Promise<{
       childId: SessionId
-      result: Promise<{ output: ReadonlyArray<{ type?: string; text?: string }>; structured?: unknown; stopReason: string }>
+      result: Promise<{ output: ReadonlyArray<{ type?: string; text?: string }>; stopReason: string }>
       dispose: () => Promise<void>
     }>
   }
@@ -184,7 +183,6 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
             prompt: [{ type: 'text', text: request.prompt }],
             parent: factoryOptions.parent,
             ...(hasAgentOptions ? { agentOptions } : {}),
-            ...(request.outputSchema !== undefined ? { outputSchema: request.outputSchema } : {}),
             ...(maxDepth !== undefined ? { maxDepth } : {}),
             // rc.2 makes `signal` a required spec field; a never-aborted
             // signal preserves the old optional semantics when the caller
@@ -200,7 +198,6 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
               prompt: [{ type: 'text', text: request.prompt }],
               parent: factoryOptions.parent,
               ...(hasAgentOptions ? { agentOptions } : {}),
-              ...(request.outputSchema !== undefined ? { outputSchema: request.outputSchema } : {}),
               ...(maxDepth !== undefined ? { maxDepth } : {}),
             },
             ...(request.signal !== undefined ? { signal: request.signal } : {}),
@@ -227,7 +224,6 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
       const outcome: DispatchOutcome = {
         text: joinOutput(result.output),
         stopReason: result.stopReason,
-        ...(result.structured !== undefined ? { structured: result.structured } : {}),
         ...(usage !== undefined ? { usage } : {}),
       }
       return outcome
