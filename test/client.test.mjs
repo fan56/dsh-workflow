@@ -178,11 +178,20 @@ test('main and plugins.row.config mount the exact same RowPage component referen
   assert.equal(appended.length, 1, 'injects one stylesheet')
 
   const rowEntry = slots.get('plugins.row.config::@aiwayds/dsh-workflow#dsh-workflow')
+  const bundleEntry = slots.get('plugins.bundle.config::@aiwayds/dsh-workflow')
   const mainEntry = slots.get('main::dsh-workflow')
   assert.ok(rowEntry, 'plugins.row.config registered')
+  assert.ok(bundleEntry, 'plugins.bundle.config registered')
   assert.ok(mainEntry, 'main registered')
-  assert.equal(rowEntry.comp, mainEntry.comp, 'EXACT same component reference')
+  assert.equal(rowEntry.comp, mainEntry.comp, 'EXACT same component reference (row vs main)')
+  assert.equal(bundleEntry.comp, rowEntry.comp, 'EXACT same component reference (bundle vs row)')
+  assert.equal(bundleEntry.meta.locale, 'dshWorkflowPanel')
   assert.equal(rowEntry.meta.inject().standalone, undefined)
+  assert.equal(bundleEntry.meta.inject().standalone, undefined)
+  assert.equal(bundleEntry.meta.inject().defaultTab, 'settings')
+  assert.equal(typeof bundleEntry.meta.inject().formSource?.getSnapshot, 'function')
+  assert.equal(typeof bundleEntry.meta.inject().formSource?.subscribe, 'function')
+  assert.equal(typeof bundleEntry.meta.inject().formSource?.mutate, 'function')
   assert.equal(mainEntry.meta.inject().standalone, true)
 
   // view === 'summary' returns a string without running hooks
@@ -190,7 +199,7 @@ test('main and plugins.row.config mount the exact same RowPage component referen
   assert.equal(typeof summary, 'string')
   assert.ok(summary.length > 0)
 
-  // Sidebar order 15 + trailing badge + reactive hide/show
+  // Sidebar order 15 + trailing badge + reactive auto/hide/show toggling
   const sidebarEntry = slots.get('sidebar.panellist::dsh-workflow')
   const trailingEntry = slots.get('sidebar.panellist.trailing::dsh-workflow')
   assert.ok(sidebarEntry && sidebarEntry.meta.order === 15)
@@ -203,6 +212,93 @@ test('main and plugins.row.config mount the exact same RowPage component referen
   ctx._setNavbar('show')
   assert.equal(slots.has('sidebar.panellist::dsh-workflow'), true)
   assert.equal(slots.has('sidebar.panellist.trailing::dsh-workflow'), true)
+
+  ctx._setNavbar('auto')
+  assert.equal(slots.has('sidebar.panellist::dsh-workflow'), true)
+  assert.equal(slots.has('sidebar.panellist.trailing::dsh-workflow'), true)
+})
+
+test('plugins.bundle.config renders settings view cleanly with props.form === undefined', () => {
+  const fakeReact = createFakeReact()
+  const { mod, sandbox } = loadClientModule(fakeReact)
+  sandbox.document = {
+    createElement: () => ({ dataset: {}, textContent: '', remove: () => {} }),
+    head: { append: () => {} },
+  }
+
+  const { ctx, slots } = makeCtx()
+  mod.apply(ctx)
+
+  const bundleEntry = slots.get('plugins.bundle.config::@aiwayds/dsh-workflow')
+  assert.ok(bundleEntry, 'plugins.bundle.config registered')
+
+  const injectedProps = bundleEntry.meta.inject()
+  assert.equal(injectedProps.form, undefined)
+  assert.equal(injectedProps.standalone, undefined)
+  assert.equal(injectedProps.defaultTab, 'settings')
+  assert.ok(injectedProps.formSource, 'formSource injected')
+
+  // Render full element tree with per-component isolated hook state
+  const renderNode = (node) => {
+    if (node == null || typeof node !== 'object') return node
+    if (Array.isArray(node)) return node.map(renderNode)
+    if (typeof node.type === 'function') {
+      const localStates = []
+      let localIdx = 0
+      const savedUseState = fakeReact.useState
+      fakeReact.useState = (init) => {
+        const i = localIdx++
+        if (!(i in localStates)) localStates[i] = typeof init === 'function' ? init() : init
+        return [localStates[i], (v) => { localStates[i] = typeof v === 'function' ? v(localStates[i]) : v }]
+      }
+      try {
+        return renderNode(node.type(node.props))
+      } finally {
+        fakeReact.useState = savedUseState
+      }
+    }
+    return {
+      ...node,
+      children: (node.children || []).map(renderNode),
+    }
+  }
+
+  const findNodes = (node, predicate, out = []) => {
+    if (node == null || typeof node !== 'object') return out
+    if (Array.isArray(node)) {
+      for (const item of node) findNodes(item, predicate, out)
+      return out
+    }
+    if (predicate(node)) out.push(node)
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) findNodes(child, predicate, out)
+    }
+    return out
+  }
+
+  let tree
+  assert.doesNotThrow(() => {
+    tree = renderNode(bundleEntry.comp({ ...injectedProps, form: undefined }))
+  })
+
+  // Non-standalone root class hides duplicate title and disables nested scroll
+  assert.ok(tree.props.className.includes('wf-page-row'))
+  assert.ok(!tree.props.className.includes('wf-page-standalone'))
+
+  // Defaults directly to Settings tab
+  const [settingsTab] = findNodes(tree, (n) => n.props?.id === 'wf-tab-settings')
+  const [workflowsPanel] = findNodes(tree, (n) => n.props?.id === 'wf-panel-workflows')
+  const [runsPanel] = findNodes(tree, (n) => n.props?.id === 'wf-panel-runs')
+  const [settingsPanel] = findNodes(tree, (n) => n.props?.id === 'wf-panel-settings')
+  assert.equal(settingsTab?.props?.['aria-selected'], true)
+  assert.equal(workflowsPanel?.props?.hidden, true)
+  assert.equal(runsPanel?.props?.hidden, true)
+  assert.equal(settingsPanel?.props?.hidden, false)
+
+  // Settings form reads formSource when props.form is undefined and renders editable controls
+  const [navbarSelect] = findNodes(tree, (n) => n.props?.id === 'wf-set-navbar')
+  assert.ok(navbarSelect, 'navbarEntry select renders writable from formSource')
+  assert.equal(navbarSelect.props.value, 'auto')
 })
 
 test('lazy optional services bind when present and skip cleanly when absent', () => {
