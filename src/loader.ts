@@ -17,7 +17,7 @@ import { basename } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { WorkflowLoadError, type WorkflowViolation } from './errors.ts'
 import { extractRefs, refRoot } from './refs.ts'
-import { loadRoster } from './roster.ts'
+import { loadRoster, THINKING_LEVELS } from './roster.ts'
 import {
   KEBAB_PATTERN, STEP_KEYS, TOP_LEVEL_KEYS, WORKFLOW_FORMAT, WORKFLOW_VERSION,
   isForeachStep, type AnyStepDef, type ForeachStepDef, type StepDef, type WorkflowDef,
@@ -75,19 +75,35 @@ function checkRefScope(text: string, path: string, violations: WorkflowViolation
 /** Static lint of one step body (shared by plain and foreach-template steps). */
 function checkStepBody(step: Record<string, unknown>, path: string, violations: WorkflowViolation[], ctx: { stepIds: Set<string>; inputIds: Set<string>; allowItem: boolean; phaseScope: Set<string> }): void {
   const executor = step['executor']
-  if (!isPlainObject(executor)) {
-    violations.push({ path: `${path}.executor`, message: 'executor is required and must be an object' })
-  } else {
-    checkUnknownKeys(executor, ['agent', 'model', 'thinking'], `${path}.executor`, violations)
-    if (typeof executor['agent'] !== 'string' || executor['agent'] === '') {
-      violations.push({ path: `${path}.executor.agent`, message: 'executor.agent is required (a roster agent name)' })
-    } else if (!/^[\w-]+$/.test(executor['agent'] as string)) {
-      violations.push({ path: `${path}.executor.agent`, message: 'executor.agent must be a bare roster name (no paths, no slashes)' })
-    }
-    for (const key of ['model', 'thinking'] as const) {
-      const value = executor[key]
-      if (value !== undefined && typeof value !== 'string') {
-        violations.push({ path: `${path}.executor.${key}`, message: 'must be a string' })
+  if (executor !== undefined) {
+    if (!isPlainObject(executor)) {
+      violations.push({ path: `${path}.executor`, message: 'executor must be an object when present' })
+    } else {
+      checkUnknownKeys(executor, ['agent', 'model', 'thinking', 'persona', 'deep'], `${path}.executor`, violations)
+      const agent = executor['agent']
+      if (agent !== undefined) {
+        if (typeof agent !== 'string' || agent === '') {
+          violations.push({ path: `${path}.executor.agent`, message: 'executor.agent must be a non-empty string when present (or omit / use "default" for standalone mode)' })
+        } else if (agent !== 'default' && !/^[\w-]+$/.test(agent)) {
+          violations.push({ path: `${path}.executor.agent`, message: 'executor.agent must be a bare roster name (no paths, no slashes)' })
+        }
+      }
+      if (executor['model'] !== undefined && typeof executor['model'] !== 'string') {
+        violations.push({ path: `${path}.executor.model`, message: 'must be a string' })
+      }
+      if (executor['thinking'] !== undefined) {
+        if (typeof executor['thinking'] !== 'string' || !(THINKING_LEVELS as readonly string[]).includes(executor['thinking'])) {
+          violations.push({ path: `${path}.executor.thinking`, message: `must be one of ${THINKING_LEVELS.join('|')}` })
+        }
+      }
+      if (executor['persona'] !== undefined && typeof executor['persona'] !== 'string') {
+        violations.push({ path: `${path}.executor.persona`, message: 'must be a string' })
+      }
+      if (executor['deep'] !== undefined) {
+        const deep = executor['deep']
+        if (typeof deep !== 'number' || !Number.isInteger(deep) || deep < 0) {
+          violations.push({ path: `${path}.executor.deep`, message: 'must be a non-negative integer' })
+        }
       }
     }
   }
@@ -185,6 +201,23 @@ function checkStep(step: unknown, index: number, violations: WorkflowViolation[]
     const foreach = step['foreach']
     if (step['executor'] !== undefined || step['prompt'] !== undefined) {
       violations.push({ path, message: 'a foreach step declares `foreach` and must not carry executor/prompt' })
+    }
+    if (step['phase'] !== undefined) {
+      const phase = step['phase']
+      if (typeof phase !== 'string' || phase === '') {
+        violations.push({ path: `${path}.phase`, message: 'phase must be a non-empty string when present' })
+      } else if (ctx.phaseScope.size > 0 && !ctx.phaseScope.has(phase)) {
+        violations.push({ path: `${path}.phase`, message: `phase "${phase}" is not declared in top-level phases (${[...ctx.phaseScope].join(', ')})` })
+      }
+    }
+    const { needs } = checkSharedStepKeys(step, path, violations)
+    if (needs !== undefined) {
+      for (const dep of needs) {
+        if (!ctx.stepIds.has(dep)) violations.push({ path: `${path}.needs`, message: `unknown step "${dep}"` })
+      }
+      if (needs.includes(step['id'] as string)) {
+        violations.push({ path: `${path}.needs`, message: 'a step cannot need itself' })
+      }
     }
     if (!isPlainObject(foreach)) {
       violations.push({ path: `${path}.foreach`, message: 'foreach is required and must be an object' })
@@ -361,7 +394,7 @@ export function loadWorkflow(text: string, options: LoadOptions = {}): LoadSucce
       const template = (body['step'] ?? body) as Record<string, unknown>
       const executor = template['executor'] as Record<string, unknown> | undefined
       const agentName = executor?.['agent']
-      if (typeof agentName === 'string' && !agents.has(agentName)) {
+      if (typeof agentName === 'string' && agentName !== 'default' && !agents.has(agentName)) {
         warnings.push(`roster lint: agent "${agentName}" (step "${stepId}") not found in ${options.agentsDir} — it may appear before run time`)
       }
     }

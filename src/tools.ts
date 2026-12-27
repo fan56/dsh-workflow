@@ -10,27 +10,30 @@
  * @module @aiwayds/dsh-workflow/tools
  */
 
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { WorkflowLoadError } from './errors.ts'
 import { loadWorkflow } from './loader.ts'
-import { listRuns, loadRun, pruneRuns } from './run-store.ts'
+import { findRunRoot, listRuns, loadRun, pruneRuns } from './run-store.ts'
 import { reconcileInterruptedSteps } from './repair.ts'
-import type { RegisteredWorkflowCommand } from './commands.ts'
+import { resolveAgentCwd, resolveWorkflowFile, type WorkflowService } from './workflow-service.ts'
 
 /** Everything the tools close over; built once in `apply`. */
 export interface WorkflowToolsDeps {
-  command: RegisteredWorkflowCommand
+  command: WorkflowService
   /** The dispatching agent for tool-initiated runs (the calling model's agent). */
   agentProvider: () => Agent | undefined
   cwdProvider?: () => string
 }
 
-function resolveFile(cwd: string, file: string): string {
-  const path = file.startsWith('/') || file.startsWith('~') ? file.replace(/^~(?=$|\/)/, process.env.HOME ?? '') : join(cwd, file)
-  return path
+function cwdFor(agent: Agent | undefined, deps: WorkflowToolsDeps): string {
+  const fromAgent = resolveAgentCwd(agent)
+  if (agent !== undefined && (agent as { session?: { header?: { cwd?: unknown } } }).session?.header?.cwd !== undefined) {
+    return fromAgent
+  }
+  return deps.cwdProvider?.() ?? fromAgent
 }/** The two model-facing tools: run (execute a workflow file) and manage (runs/show/stop/resume/prune). */
 export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
   const runTool: ToolDefinition = defineTool({
@@ -62,11 +65,11 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
     execute: async (args, exec) => {
       const agent = exec.agent
       if (agent === undefined) throw new Error('workflow_run requires a calling agent')
-      const cwd = deps.cwdProvider?.() ?? process.cwd()
-      const path = resolveFile(cwd, args.file)
+      const cwd = cwdFor(agent, deps)
+      const path = resolveWorkflowFile(cwd, args.file)
       let yamlText: string
       try {
-        yamlText = readFileSync2(path)
+        yamlText = readFileSync(path, 'utf8')
       } catch (error) {
         throw new Error(`workflow_run: cannot read ${path}: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -78,7 +81,7 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
       }
       let workflow: ReturnType<typeof loadWorkflow>['workflow']
       try {
-        workflow = loadWorkflow(yamlText, { filePath: args.file }).workflow
+        workflow = loadWorkflow(yamlText, { filePath: path }).workflow
       } catch (error) {
         if (error instanceof WorkflowLoadError) throw new Error(`workflow_run: ${error.message}`)
         throw error
@@ -88,6 +91,7 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
         yamlText,
         inputs,
         wait: args.wait === true,
+        workspacePath: cwd,
       })
       return result.text ?? (result.kind === 'success' ? 'ok' : 'failed')
     },
@@ -125,16 +129,17 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
     execute: async (args, exec) => {
       const agent = exec.agent
       if (agent === undefined) throw new Error('workflow_manage requires a calling agent')
-      const cwd = deps.cwdProvider?.() ?? process.cwd()
+      const cwd = cwdFor(agent, deps)
       const action = args.action
       if (action === 'runs') {
         const rows = listRuns(cwd, 20)
         if (rows.length === 0) return 'no workflow runs recorded in this workspace'
-        return rows.map((row) => `  ${row.runId}  ${row.status.padEnd(9)}  ${row.name ?? '?'}${row.finishedAt !== undefined ? `  (${row.finishedAt})` : ''}`).join('\n')
+        return rows.map((row) => `  ${row.runId}  ${row.status.padEnd(15)}  ${row.name ?? '?'}${row.finishedAt !== undefined ? `  (${row.finishedAt})` : ''}`).join('\n')
       }
       if (action === 'show') {
         if (typeof args.runId !== 'string') throw new Error('show needs a runId')
-        const stored = loadRun(cwd, args.runId)
+        const root = findRunRoot(args.runId, cwd) ?? cwd
+        const stored = loadRun(root, args.runId)
         if (stored === undefined) throw new Error(`no run "${args.runId}" recorded`)
         const lines = [`run ${args.runId} (${String(stored.meta['status'] ?? '?')}): ${String(stored.meta['name'] ?? '?')}`]
         for (const step of Object.values(stored.steps)) {
@@ -144,16 +149,13 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
         return lines.join('\n')
       }
       if (action === 'stop') {
-        const runId = typeof args.runId === 'string' ? args.runId : [...deps.command.activeRuns.keys()].at(-1)
-        if (runId === undefined) throw new Error('no active workflow runs')
-        const active = deps.command.activeRuns.get(runId)
-        if (active === undefined) throw new Error(`run "${runId}" is not active`)
-        active.abort.abort(new Error('stopped by the model (workflow_manage stop)'))
-        return `stopping run ${runId} (${active.name})`
+        const res = deps.command.stopRun({ runId: typeof args.runId === 'string' ? args.runId : undefined })
+        return `stopping run ${res.runId} (${res.name})`
       }
       if (action === 'resume' || action === 'rerun') {
         if (typeof args.runId !== 'string') throw new Error(`${action} needs a runId`)
-        const stored = loadRun(cwd, args.runId)
+        const root = findRunRoot(args.runId, cwd) ?? cwd
+        const stored = loadRun(root, args.runId)
         if (stored === undefined) throw new Error(`no run "${args.runId}" recorded`)
         if (action === 'resume') await reconcileInterruptedSteps(exec.hostLike ?? undefined, stored.steps)
         const result = await deps.command.executeRun(agent, exec.signal, {
@@ -161,6 +163,7 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
           yamlText: stored.workflowText,
           inputs: stored.inputs ?? {},
           wait: args.wait === true,
+          workspacePath: root,
           ...(action === 'resume' ? { prior: stored.steps } : {}),
         })
         return result.text ?? (result.kind === 'success' ? 'ok' : 'failed')
@@ -174,12 +177,6 @@ export function createWorkflowTools(deps: WorkflowToolsDeps): ToolDefinition[] {
   })
 
   return [runTool, manageTool]
-}
-
-// Minimal local read (the tools module never needed the loader's fs surface).
-import { readFileSync } from 'node:fs'
-function readFileSync2(path: string): string {
-  return readFileSync(path.startsWith('~') ? path.replace(/^~(?=$|\/)/, process.env.HOME ?? '') : path, 'utf8')
 }
 
 // exec carries the host context on ToolRunContext-like shapes; the repair

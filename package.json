@@ -1,7 +1,7 @@
 {
   "name": "@aiwayds/dsh-workflow",
-  "version": "0.2.5",
-  "description": "Declarative YAML workflows for dsh: named, reviewable, resumable pipelines.",
+  "version": "0.3.0",
+  "description": "Declarative YAML workflows for dsh: standalone Web/Desktop UI, resumable pipelines, and live monitoring.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -33,7 +33,7 @@
   "scripts": {
     "link-closure": "node scripts/link-dsh-closure.mjs",
     "prepare": "node scripts/link-dsh-closure.mjs",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/copy-client.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
     "precheck": "node scripts/link-dsh-closure.mjs",
     "pretest": "npm run build",
@@ -74,6 +74,17 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   },
   "author": "fan56",
@@ -91,6 +102,8 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./tui-overlay": {
       "types": "./lib/tui-overlay.d.ts",
       "default": "./lib/tui-overlay.js"

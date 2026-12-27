@@ -26,14 +26,18 @@ export interface WorkflowInputDecl {
   description?: string
 }
 
-/** Which roster agent runs a step, plus optional runtime overrides. */
+/** Which agent/runtime overrides run a step. Every field is optional — omitting `agent` runs standalone with parent defaults. */
 export interface ExecutorSpec {
-  /** File-identity `name` of a `~/.dsh/agents/<name>.md` roster definition. */
-  agent: string
+  /** Optional file-identity `name` of a `~/.dsh/agents/<name>.md` roster definition. Omitting or `'default'` runs without a roster file. */
+  agent?: string
   /** Optional runtime model route override (`provider/model`); never writes back. */
   model?: string
   /** Optional reasoning-effort override (one of the roster's thinking levels). */
   thinking?: string
+  /** Optional inline persona system-prompt prefix (works standalone or overrides roster body). */
+  persona?: string
+  /** Optional delegation depth budget (non-negative integer, default 1; 0 = leaf with spawn-tool deny list). */
+  deep?: number
 }
 
 /** Retry policy for an ordinary child failure. */
@@ -52,10 +56,10 @@ export interface AcceptanceRule {
   'output-contains'?: string
 }
 
-/** A plain (non-foreach) step: one roster agent runs one prompt. */
+/** A plain (non-foreach) step: one subagent run with optional roster agent or inline overrides. */
 export interface StepDef {
   id: string
-  executor: ExecutorSpec
+  executor?: ExecutorSpec
   /** Prompt template; `{{inputs.*}}` / `{{steps.<id>.output…}}` references resolve at run time. */
   prompt: string
   /** DAG edges: steps that must complete (status `completed`) before this one runs. */
@@ -96,6 +100,8 @@ export interface ForeachStepDef {
   needs?: string[]
   'on-error'?: 'fail' | 'skip' | 'continue'
   cache?: 'always' | 'on-failure' | 'never'
+  /** Optional phase title for visualization grouping. */
+  phase?: string
   foreach: {
     /** Reference to an upstream array, e.g. `steps.audit.output.repos`. */
     over: string

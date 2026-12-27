@@ -1,14 +1,45 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 ### Added
 
-- **npm packaged upgrade regression test** (`test/packaged-upgrade.test.mjs`) — installs the published baseline release and upgrades it to the locally packed tarball, asserting the published manifest carries no `preinstall`/`install`/`postinstall` hook, that the upgrade emits no pnpm 11 unapproved-build report, and that the bundle patch and plugin entry still ship — the npm upgrade path regression for pnpm 11 `strictDepBuilds` (see dsh-subagent-registry#10).
+- **Web & Desktop native UI** (`src/client.js` → `lib/client.js`, zero external dependencies, Scandinavian cool light/dark theme following `body[data-ds-dark-theme]`):
+  - Shared `RowPage` mounted in both `main` (`standalone: true`) and `plugins.row.config` (`@aiwayds/dsh-workflow#dsh-workflow`), with 3 persistent tabs (**Workflows**, **Runs**, **Settings**).
+  - Left sidebar navigation entry (`sidebar.panellist`, `order: 15`) with live running/waiting count pill (`sidebar.panellist.trailing`).
+  - Lazy **Session Panel Activity** (`sessionPanelActivities`, `order: 260`) reporting live workflow runs for the active session.
+  - Lazy **Right Sidebar Run Monitor** (`@aiwayds/dsh-workflow/run`, kind `dsh-workflow-run`) for side-by-side step inspection and inline human confirmations.
+  - Lazy **`/wf` native popup picker** (`commandUi.decorate('wf')`) grouped by Current Workspace and Personal Library.
+  - 3 built-in zero-roster workflow templates (`hello-check`, `fan-out-research`, `guarded-action`), dynamic input Run Form, inline YAML editor with live validation, roster quick-insert chips, Waiting Confirm banner (Approve / Skip / Stop), clickable phase filters, expandable `foreach` step trees, step inspector, and inline 2-step destructive confirmations.
+- **Standalone zero-roster mode**: omitting `executor` or setting `executor.agent: default` dispatches using the active session's defaults without requiring `~/.dsh/agents/*.md` files. Inline `persona` and `deep` overrides are supported directly in YAML.
+- **Shared `WorkflowService` and `/api/dsh-workflow/*` panel RPC** (`src/workflow-service.ts`, `src/panel-rpc.ts`) — 15 exact Fetch routes with envelope validation and workspace/library path-containment guards; lazily mounted only when `connection` is present so `dsh-base`/headless/TUI profiles boot cleanly.
+- **4 live volatile settings** (`src/config.ts`): `navbarEntry` (`auto|show|hide`), `defaultConcurrency` (`1..16`), `maxRetainedRuns` (`5..1000`), and `showSessionActivity` (`boolean`).
+- **Unified `waiting_confirm` gate** racing panel RPC, `/workflow confirm <runId> <stepId> <approve|skip|stop>`, and optional host `userQuestions.ask`.
+- **Cross-workspace Run Store tracking** via `$DSH_HOME/workflow-roots.json` plus automatic `RunCostSummary` aggregation on finish.
+- **Ecosystem lifecycle events**: `dsh-workflow/run-started`, `dsh-workflow/confirm-waiting`, and `dsh-workflow/run-settled`.
+
+### Fixed
+
+- Fixed `resolveInputs()` in `src/engine.ts` to fill defaults, validate/coerce `string`/`number`/`boolean`, and fail loudly on missing required inputs.
+- Fixed parallel `seq` collisions in `src/projection.ts` by tracking per-child `seq` maps and emitting optional `phase` in `tool-workflow/agent-start`.
+- Fixed L1 repair crash recovery by persisting `childId` immediately in `run.json` via `bindChild` and preserving it across `stepSettled`.
+- Fixed `foreach` step validation in `src/loader.ts` to validate outer `needs` and `phase`.
+- Fixed multi-workspace session cwd resolution via `resolveAgentCwd(agent)` (`agent.session.header.cwd`).
+- Fixed bare `/wf` to open the picker or print the numbered list, and `/workflow run` to accept bare workflow names.
+- Updated `examples/hello.workflow.yaml` and `examples/fan.workflow.yaml` to run standalone without hardcoded `workhorse`.
 
 ### Changed
 
+- Added `dsh.client` manifest (`platform: "web"`, 6 core web packages) and `./client` + `./cordis.patch.yml` exports in `package.json`.
 - Switch license from Apache-2.0 to Apache 2.0-NC (source-available, No Claude exclusion; see LICENSE).
+
+### Added (earlier unreleased)
+
+- **npm packaged upgrade regression test** (`test/packaged-upgrade.test.mjs`) — installs the published baseline release and upgrades it to the locally packed tarball, asserting the published manifest carries no `preinstall`/`install`/`postinstall` hook, that the upgrade emits no pnpm 11 unapproved-build report, and that the bundle patch and plugin entry still ship — the npm upgrade path regression for pnpm 11 `strictDepBuilds` (see dsh-subagent-registry#10).
+
+### Tests
+
+- 84 unit tests pass, 0 fail (including `standalone-and-fixes.test.mjs`, `panel-rpc.test.mjs`, `client.test.mjs`, built-in template schema validation, and `packaged-upgrade.test.mjs`).
 
 ## 0.2.5 (2026-12-15)
 
