@@ -8,7 +8,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write # npm provenance
     steps:
       - uses: actions/checkout@v4
@@ -150,3 +150,66 @@ jobs:
           exit "${PUB_RC}"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BODY="$(awk -v v="$VERSION" '
+            BEGIN { found=0 }
+            $0 ~ "^## \\[?" v "\\]?([^0-9.]|$)" { found=1; print; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md)"
+          {
+            echo 'BODY<<EOF_CHANGELOG'
+            printf '%s\n' "$BODY"
+            echo 'EOF_CHANGELOG'
+          } >> "$GITHUB_OUTPUT"
+          echo "release notes: ${#BODY} chars from CHANGELOG.md [$VERSION]"
+
+      - name: Check if GitHub Release already exists
+        id: check_release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Release $TAG already exists — skipping (preserving existing body)"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release
+        if: steps.check_release.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          BODY: ${{ steps.changelog.outputs.BODY }}
+        run: |
+          PRERELEASE_FLAG=""
+          case "$TAG" in
+            *-*) PRERELEASE_FLAG="--prerelease" ;;
+          esac
+          if [ -n "$(printf '%s' "$BODY" | tr -d '[:space:]')" ]; then
+            gh release create "$TAG" --title "$TAG" --notes "$BODY" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE_FLAG
+          fi
+
+      - name: Verify GitHub Release body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          BODY="$(gh release view "$TAG" --json body --jq .body)"
+          if [ -z "$BODY" ] || printf '%s' "$BODY" | grep -q '^Merge pull request '; then
+            echo "::error::release $TAG has an empty or commit-title body: $BODY"
+            exit 1
+          fi
+          if ! printf '%s' "$BODY" | grep -qF "$VERSION"; then
+            echo "::warning::release $TAG body does not mention version $VERSION"
+          fi
+          echo "verified: $TAG release body present (${#BODY} chars)"
