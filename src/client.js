@@ -6,7 +6,7 @@
  * window.__ModuleLoader__.load and uses only host-provided React.
  *
  * Surfaces:
- *   1. Shared RowPage in `plugins.row.config` and `main` (standalone: true)
+ *   1. Shared RowPage in `plugins.row.config`, `plugins.bundle.config`, and `main` (standalone: true)
  *   2. Left sidebar `sidebar.panellist` (order 15) + `sidebar.panellist.trailing`
  *   3. Lazy `sessionPanelActivities` (order 260) + activity icon
  *   4. Lazy `sidebarRightTabs` compact Run Monitor (`@aiwayds/dsh-workflow/run`)
@@ -2025,7 +2025,9 @@
         var consumeNav = props.consumeNav
         var onLiveCountChange = props.onLiveCountChange
 
-        var defaultTab = standalone ? 'workflows' : 'settings'
+        var defaultTab = (props.defaultTab === 'workflows' || props.defaultTab === 'runs' || props.defaultTab === 'settings')
+          ? props.defaultTab
+          : (standalone ? 'workflows' : 'settings')
         var tabState = useState(defaultTab)
         var activeTab = tabState[0]
         var setActiveTab = tabState[1]
@@ -2213,7 +2215,7 @@
               }))))
       }
 
-      /** Shared component reference mounted in BOTH `plugins.row.config` and `main`. */
+      /** Shared component reference mounted in `plugins.row.config`, `plugins.bundle.config`, and `main`. */
       function RowPage(props) {
         var safeProps = props || {}
         if (safeProps.view === 'summary') {
@@ -2485,7 +2487,19 @@
           }, RowPage)
         })
 
-        // Surface 1b: Main standalone panel (SAME RowPage component reference!)
+        // Surface 1b: Plugin detail Settings tab (DSH 0.4.0-rc.1, NO standalone)
+        ctx.slots.inject('plugins.bundle.config', function () {
+          return ctx.slots.register({
+            name: 'plugins.bundle.config',
+            key: PACKAGE,
+            locale: NS,
+            inject: function () {
+              return Object.assign({}, actions, { formSource: formSourceFace, defaultTab: 'settings' })
+            },
+          }, RowPage)
+        })
+
+        // Surface 1c: Main standalone panel (SAME RowPage component reference!)
         ctx.slots.inject('main', function () {
           return ctx.slots.register({
             name: 'main',
