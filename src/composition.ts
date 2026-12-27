@@ -40,11 +40,13 @@ export function releaseChildComposition(childId: SessionId): void {
 const CHILD_PERSONA_SECTION = 'deployment:persona-prefix'
 
 function installChildComposition(child: Agent, composition: ChildComposition): void {
-  child.ctx.systemPrompt.section({
-    name: CHILD_PERSONA_SECTION,
-    order: child.ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-    text: composition.persona,
-  })
+  if (composition.persona !== '') {
+    child.ctx.systemPrompt.section({
+      name: CHILD_PERSONA_SECTION,
+      order: child.ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+      text: composition.persona,
+    })
+  }
   if (composition.toolFilter !== undefined) child.ctx.tools.restrict(composition.toolFilter)
 }
 

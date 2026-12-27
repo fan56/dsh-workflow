@@ -27,9 +27,12 @@ export interface DispatchOutcome {
 }
 
 export interface DispatchRequest {
-  agentName: string
+  agentName?: string
   model?: string
   thinking?: string
+  persona?: string
+  deep?: number
+  phase?: string
   prompt: string
   label: string
   outputSchema?: Record<string, unknown>
@@ -38,7 +41,7 @@ export interface DispatchRequest {
 
 export type DispatchFn = (request: DispatchRequest) => Promise<DispatchOutcome>
 
-export type StepStatus = 'pending' | 'completed' | 'failed' | 'skipped'
+export type StepStatus = 'pending' | 'running' | 'waiting_confirm' | 'completed' | 'failed' | 'skipped'
 
 export interface StepOutcome {
   id: string
@@ -55,6 +58,11 @@ export interface StepOutcome {
   replayed?: boolean
   /** The child session this step dispatched (bound at dispatch; L1 repair evidence). */
   childId?: string
+  /** Optional phase annotation for grouping. */
+  phase?: string
+  startedAt?: string
+  endedAt?: string
+  durationMs?: number
 }
 
 export interface RunOutcome {
@@ -63,19 +71,25 @@ export interface RunOutcome {
   steps: Record<string, StepOutcome>
 }
 
+export type ConfirmDecision = boolean | 'approve' | 'skip' | 'stop'
+
 export interface RunOptions {
   inputs?: Record<string, unknown>
   runId?: string
   signal?: AbortSignal
-  /** Called before a `confirm: true` step dispatches; false skips the step. */
-  confirm?: (stepId: string) => Promise<boolean>
+  /** Override workflow-layer concurrency limit (default 4). */
+  maxConcurrency?: number
+  /** Called before a `confirm: true` step dispatches; false/'skip' skips, 'stop' aborts the run. */
+  confirm?: (stepId: string, details: { promptPreview: string; agent?: string }) => Promise<ConfirmDecision>
   /**
    * Monitoring hooks for the Run Store and Session projection. Observers
    * must be self-contained (they own their failure policy — the engine calls
    * them bare; see run-store/projection for warn-and-degrade implementations).
    */
   observers?: {
-    stepStarted?(stepId: string): void
+    stepStarted?(stepId: string, meta?: { phase?: string }): void
+    stepWaitingConfirm?(info: { stepId: string; promptPreview: string; agent?: string }): void
+    stepConfirmResolved?(stepId: string, decision: 'approve' | 'skip' | 'stop'): void
     stepSettled?(outcome: StepOutcome): void
   }
   /**
@@ -151,6 +165,44 @@ export interface EngineOptions {
   sleep?: (ms: number) => Promise<void>
 }
 
+/** Apply declared input defaults and validate required/type constraints before dispatch. */
+export function resolveInputs(
+  workflow: WorkflowDef,
+  supplied: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const raw = supplied ?? {}
+  const resolved: Record<string, unknown> = { ...raw }
+  const errors: string[] = []
+  for (const decl of workflow.inputs ?? []) {
+    let val = resolved[decl.id]
+    if (val === undefined && decl.default !== undefined) {
+      val = decl.default
+      resolved[decl.id] = val
+    }
+    if (val === undefined || val === null || val === '') {
+      if (decl.required === true) errors.push(`input "${decl.id}" is required`)
+      continue
+    }
+    if (decl.type === 'string') {
+      if (typeof val !== 'string') errors.push(`input "${decl.id}" must be a string`)
+    } else if (decl.type === 'number') {
+      if (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val))) {
+        resolved[decl.id] = Number(val)
+      } else if (typeof val !== 'number' || !Number.isFinite(val)) {
+        errors.push(`input "${decl.id}" must be a number`)
+      }
+    } else if (decl.type === 'boolean') {
+      if (val === 'true') resolved[decl.id] = true
+      else if (val === 'false') resolved[decl.id] = false
+      else if (typeof val !== 'boolean') errors.push(`input "${decl.id}" must be a boolean`)
+    }
+  }
+  if (errors.length > 0) {
+    throw new WorkflowRunError(`invalid inputs for "${workflow.name}": ${errors.join('; ')}`)
+  }
+  return resolved
+}
+
 export function createEngine(options: EngineOptions): Engine {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
 
@@ -159,6 +211,7 @@ export function createEngine(options: EngineOptions): Engine {
     scope: RefScope,
     outcome: StepOutcome,
     runOptions: RunOptions,
+    phase?: string,
   ): Promise<StepOutcome> {
     // Action first: its output joins the prompt context.
     let promptContext = scope
@@ -188,13 +241,17 @@ export function createEngine(options: EngineOptions): Engine {
 
     const maxRetries = step.retry?.max ?? 0
     const backoffMs = step.retry?.['backoff-ms'] ?? 0
+    const exec = step.executor
     for (let attempt = 1; attempt <= 1 + maxRetries; attempt++) {
       outcome.attempts = attempt
       try {
         const result = await options.dispatch({
-          agentName: step.executor.agent,
-          model: step.executor.model,
-          thinking: step.executor.thinking,
+          ...(exec?.agent !== undefined ? { agentName: exec.agent } : {}),
+          ...(exec?.model !== undefined ? { model: exec.model } : {}),
+          ...(exec?.thinking !== undefined ? { thinking: exec.thinking } : {}),
+          ...(exec?.persona !== undefined ? { persona: exec.persona } : {}),
+          ...(exec?.deep !== undefined ? { deep: exec.deep } : {}),
+          ...(phase !== undefined ? { phase } : {}),
           prompt,
           label: step.id,
           outputSchema: step.output,
@@ -225,9 +282,10 @@ export function createEngine(options: EngineOptions): Engine {
   return {
     async run(workflow, runOptions = {}): Promise<RunOutcome> {
       const runId = runOptions.runId ?? Math.random().toString(36).slice(2, 10)
+      const resolvedInputs = resolveInputs(workflow, runOptions.inputs)
       const steps: Record<string, StepOutcome> = {}
       const scope: { inputs?: Record<string, unknown>; steps: Record<string, { output?: unknown; 'action-output'?: unknown }> } = {
-        inputs: runOptions.inputs ?? {},
+        inputs: resolvedInputs,
         steps: {},
       }
 
@@ -237,7 +295,7 @@ export function createEngine(options: EngineOptions): Engine {
       // Concurrent scheduling: every READY step (all needs terminal) is in
       // flight up to maxConcurrency; each completion pulls the next ready
       // step. Independent steps overlap; needs chains stay ordered.
-      const maxConcurrency = Math.max(1, DEFAULT_MAX_CONCURRENCY)
+      const maxConcurrency = Math.max(1, runOptions.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY)
       const inFlight = new Map<string, Promise<void>>()
       let cursor = 0
       let stopDispatching = false
@@ -246,7 +304,9 @@ export function createEngine(options: EngineOptions): Engine {
       // Seed every outcome record up front (render references and cascade
       // checks read them while later steps are still pending).
       for (const id of orderedIds) {
-        const outcome: StepOutcome = { id, status: 'pending', attempts: 0 }
+        const def = byId.get(id)
+        const phase = def !== undefined && 'phase' in def && typeof def.phase === 'string' ? def.phase : undefined
+        const outcome: StepOutcome = { id, status: 'pending', attempts: 0, ...(phase !== undefined ? { phase } : {}) }
         steps[id] = outcome
         scope.steps[id] = {
           get output() { return outcome.structured ?? outcome.output },
@@ -258,29 +318,61 @@ export function createEngine(options: EngineOptions): Engine {
       const isDispatchable = (step: StepDef): boolean =>
         (step.needs ?? []).every((dep) => {
           const depOutcome = steps[dep]
-          return depOutcome !== undefined && depOutcome.status !== 'pending'
+          return depOutcome !== undefined && depOutcome.status !== 'pending' && depOutcome.status !== 'running' && depOutcome.status !== 'waiting_confirm'
         })
+      void isDispatchable
 
       /** Pre-dispatch gates. Returns run | skip | stop. */
-      const preflight = async (step: StepDef, outcome: StepOutcome): Promise<'run' | 'skip' | 'stop'> => {
+      const preflight = async (step: AnyStepDef, outcome: StepOutcome): Promise<'run' | 'skip' | 'stop'> => {
         const skippedDep = (step.needs ?? []).find((dep) => steps[dep] !== undefined && steps[dep]!.status === 'skipped')
         if (skippedDep !== undefined) {
           outcome.status = 'skipped'
           outcome.error = `dependency "${skippedDep}" was skipped`
           return 'skip'
         }
-        if (step.confirm === true && runOptions.confirm !== undefined) {
-          const granted = await runOptions.confirm(step.id)
-          if (!granted) {
+        if ('confirm' in step && step.confirm === true && runOptions.confirm !== undefined) {
+          let preview = step.prompt
+          try {
+            preview = resolveTemplate(step.prompt, { inputs: scope.inputs, steps: scope.steps })
+          } catch {
+            /* keep raw prompt preview if references fail before approval */
+          }
+          const info = {
+            stepId: step.id,
+            promptPreview: preview.slice(0, 1200),
+            ...(step.executor?.agent !== undefined ? { agent: step.executor.agent } : {}),
+          }
+          outcome.status = 'waiting_confirm'
+          runOptions.observers?.stepWaitingConfirm?.(info)
+          const rawDecision = await runOptions.confirm(step.id, {
+            promptPreview: info.promptPreview,
+            ...(info.agent !== undefined ? { agent: info.agent } : {}),
+          })
+          const decision: 'approve' | 'skip' | 'stop' =
+            rawDecision === true || rawDecision === 'approve'
+              ? 'approve'
+              : rawDecision === 'stop'
+                ? 'stop'
+                : 'skip'
+          runOptions.observers?.stepConfirmResolved?.(step.id, decision)
+          if (decision === 'stop') {
+            outcome.status = 'failed'
+            outcome.error = 'stopped at confirmation gate'
+            runFailed = true
+            stopDispatching = true
+            return 'stop'
+          }
+          if (decision === 'skip') {
             outcome.status = 'skipped'
             outcome.error = 'confirmation declined'
             return 'skip'
           }
+          outcome.status = 'running'
         }
         return 'run'
       }
 
-      const applyOnError = (step: StepDef, outcome: StepOutcome): void => {
+      const applyOnError = (step: AnyStepDef, outcome: StepOutcome): void => {
         if (outcome.status !== 'failed') return
         const onError = step['on-error'] ?? 'fail'
         if (onError === 'fail') {
@@ -293,41 +385,51 @@ export function createEngine(options: EngineOptions): Engine {
       }
 
       const runOne = async (id: string): Promise<void> => {
-        const step = byId.get(id) as StepDef
+        const step = byId.get(id)!
         const outcome = steps[id]!
-        runOptions.observers?.stepStarted?.(id)
+        const phase = 'phase' in step && typeof step.phase === 'string' ? step.phase : undefined
+        const startedMs = Date.now()
+        outcome.startedAt = new Date(startedMs).toISOString()
+        outcome.status = 'running'
+        runOptions.observers?.stepStarted?.(id, phase !== undefined ? { phase } : undefined)
 
         // Checkpoint replay (resume): a prior completed outcome for this
         // stable step id is reused verbatim unless cache policy forbids it.
         const prior = runOptions.prior?.[id]
         if (prior !== undefined && prior.status === 'completed' && (step.cache ?? 'on-failure') !== 'never') {
-          Object.assign(outcome, prior, { replayed: true })
+          Object.assign(outcome, prior, { replayed: true, ...(phase !== undefined ? { phase } : {}) })
+          outcome.endedAt = new Date().toISOString()
+          outcome.durationMs = 0
           runOptions.observers?.stepSettled?.(outcome)
           return
         }
 
         const verdict = await preflight(step, outcome)
         if (verdict !== 'run') {
+          outcome.endedAt = new Date().toISOString()
+          outcome.durationMs = Math.max(0, Date.now() - startedMs)
           runOptions.observers?.stepSettled?.(outcome)
           return
         }
 
         if (isForeachStep(step)) {
-          await runForeachStep(step as ForeachStepDef, outcome)
+          await runForeachStep(step as ForeachStepDef, outcome, phase)
         } else {
-          await runStep(step as StepDef, { inputs: scope.inputs, steps: scope.steps }, outcome, runOptions)
+          await runStep(step as StepDef, { inputs: scope.inputs, steps: scope.steps }, outcome, runOptions, phase)
         }
 
+        outcome.endedAt = new Date().toISOString()
+        outcome.durationMs = Math.max(0, Date.now() - startedMs)
         applyOnError(step, outcome)
         runOptions.observers?.stepSettled?.(outcome)
-        if (outcome.status === 'failed' && (step['on-error'] ?? 'fail') === 'fail') {
+        if ((outcome.status as StepStatus) === 'failed' && (step['on-error'] ?? 'fail') === 'fail') {
           runFailed = true
         }
       }
 
       // Foreach execution (extracted from the old inline branch; fan-out
       // semaphore, fail-fast and summary semantics unchanged).
-      const runForeachStep = async (step: ForeachStepDef, outcome: StepOutcome): Promise<void> => {
+      const runForeachStep = async (step: ForeachStepDef, outcome: StepOutcome, phase?: string): Promise<void> => {
         const over = step.foreach.over.replace(/^\{\{/, '').replace(/\}\}$/, '')
         const resolved = resolveOverArray(over, scope)
         if (!resolved.ok) {
@@ -352,31 +454,41 @@ export function createEngine(options: EngineOptions): Engine {
           running -= 1
           waiters.shift()?.()
         }
-        let stopDispatching = false
+        let stopFanOut = false
         const childOutcomes: StepOutcome[] = []
         await Promise.all(resolved.items.map(async (item, index) => {
-          if (stopDispatching) return
+          if (stopFanOut) return
           await acquire()
-          if (stopDispatching) {
+          if (stopFanOut) {
             release()
             return
           }
           try {
             const childId = `${step.id}#${index}`
-            const childOutcome: StepOutcome = { id: childId, status: 'completed', attempts: 0 }
+            const childStartMs = Date.now()
+            const childOutcome: StepOutcome = {
+              id: childId,
+              status: 'running',
+              attempts: 0,
+              startedAt: new Date(childStartMs).toISOString(),
+              ...(phase !== undefined ? { phase } : {}),
+            }
             childOutcomes[index] = childOutcome
             steps[childId] = childOutcome
             scope.steps[childId] = { get output() { return childOutcome.output }, get 'action-output'() { return childOutcome.actionOutput } }
-            runOptions.observers?.stepStarted?.(childId)
+            runOptions.observers?.stepStarted?.(childId, phase !== undefined ? { phase } : undefined)
             const childPrior = runOptions.prior?.[childId]
             if (childPrior !== undefined && childPrior.status === 'completed' && (childTemplate.cache ?? 'on-failure') !== 'never') {
-              Object.assign(childOutcome, childPrior, { replayed: true })
+              Object.assign(childOutcome, childPrior, { replayed: true, ...(phase !== undefined ? { phase } : {}) })
+              childOutcome.durationMs = 0
             } else {
-              await runStep({ ...childTemplate, id: childId } as StepDef, { inputs: scope.inputs, steps: scope.steps, item }, childOutcome, runOptions)
+              await runStep({ ...childTemplate, id: childId } as StepDef, { inputs: scope.inputs, steps: scope.steps, item }, childOutcome, runOptions, phase)
+              childOutcome.durationMs = Math.max(0, Date.now() - childStartMs)
             }
+            childOutcome.endedAt = new Date().toISOString()
             runOptions.observers?.stepSettled?.(childOutcome)
             if (childOutcome.status === 'failed' && (childTemplate['on-error'] ?? 'fail') === 'fail') {
-              stopDispatching = true
+              stopFanOut = true
             }
           } finally {
             release()
@@ -399,7 +511,7 @@ export function createEngine(options: EngineOptions): Engine {
           })),
         }
         outcome.status = settled.length > 0 && failed === settled.length ? 'failed' : 'completed'
-        if (outcome.status === 'failed' && stopDispatching) {
+        if (outcome.status === 'failed' && stopFanOut) {
           outcome.error = `fail-fast fan-out stopped after ${settled.length}/${resolved.items.length} items`
         }
         outcome.output = JSON.stringify(summary)

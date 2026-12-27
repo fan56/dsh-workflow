@@ -2,12 +2,10 @@ format: dsh-workflow
 version: 1
 
 name: fan
-description: M3 smoke — structured seed plus bounded foreach fan-out.
+description: Structured seed plus bounded foreach fan-out — runs standalone with zero roster setup.
 
 steps:
   - id: seed
-    executor:
-      agent: workhorse
     prompt: |
       Reply with ONLY this JSON and nothing else: {"items": ["alpha", "beta", "gamma"]}
     output:
@@ -26,8 +24,6 @@ steps:
       as: item
       max-concurrency: 2
       step:
-        executor:
-          agent: workhorse
         prompt: |
           Item to acknowledge: {{item}}
           Reply with exactly: ACK-{{item}}

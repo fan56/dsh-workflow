@@ -2,17 +2,16 @@
 
 ![功能预览](preview.zh.svg)
 
-dsh 声明式 YAML 工作流——具名、可评审、可断点续跑的流水线，跑在宿主自身的 subagent / jobs / approval 原语上。
+dsh 声明式 YAML 工作流——独立零依赖的 Web / Desktop 面板、断点续跑流水线与实时监控。
 
 ## 亮点
 
-- **一个文件 = 一条流水线**：步骤在 `<name>.workflow.yaml` 里声明成 `needs` 有向图；文件进 git、像代码一样评审。schema 外字段直接报错、`name` 必须等于文件名——坏文件在任何 agent 启动前就响亮地失败。
-- **一步 = 一次子代理**：执行者是 `~/.dsh/agents/<name>.md` 里的 roster agent（如 `workhorse`）；运行走宿主自己的 subagent / jobs / approval 表面——官方 bundle 形态，零内核补丁。
-- **断点续跑，不是从头再来**：每步终态落盘到 `.dsh/workflow-runs/<runId>/` 下的持久 Run Store；`/workflow resume` 从检查点零成本重放已完成步，L1 修复还会读子会话日志，把中断前实际已完成的步骤抢救回来。
-- **`foreach` 扇出**：对上游数组逐项派发模板化子步，在 workflow 层排队限并发（默认 4）。
-- **护栏**：`retry`（次数 + 退避）、`on-error`（fail / skip / continue）、`acceptance` 正则与子串后置校验、`output` JSON Schema 结构化结果、`confirm` 人工闸门——后台运行里的 confirm 步会带显式报错跳过，绝不会被静默批准。
-- **实时小部件与 token 账**：TUI 小部件把运行画成横向阶段链（每步轮次、工具调用、耗时、token 小计）；每步用量从子会话日志折算——监控是尽力而为的旁路，绝不影响执行。
-- **自然语言也能用**：`workflow_run` / `workflow_manage` 模型工具覆盖运行、检查、停止、续跑、清理，tui / web / headless 都可用；`/wf` 弹出选择卡。
+- **开箱独立运行**：省略 `executor` 或写 `agent: default` 即可继承当前会话的模型与工具——无需预先配置 `~/.dsh/agents/*.md` roster，也不依赖作者的其他插件。
+- **原生 Web / Desktop 体验**：专属 **工作流** 面板（工作流 / 运行记录 / 设置与诊断）、左侧栏入口（带运行/待确认计数徽标）、**会话活动面板**、右侧栏 **工作流运行监控** 标签页，以及 `/wf` 原生选择弹窗。
+- **人工确认闸门**：标记 `confirm: true` 的步骤会进入 `waiting_confirm`，同时支持面板横幅（批准 / 跳过 / 终止）、`/workflow confirm` 与宿主 `userQuestions`。
+- **一个文件 = 一条流水线**：在 `<name>.workflow.yaml` 中声明 `needs` 有向图；未知字段直接报错，`name` 必须等于文件名。内置 3 个零 roster 模板（`hello-check`、`fan-out-research`、`guarded-action`）。
+- **断点续跑与跨工作区记录**：步骤检查点落盘到 `.dsh/workflow-runs/<runId>/`，通过 `$DSH_HOME/workflow-roots.json` 跨工作区汇总；`/workflow resume` 零成本重放已完成步，L1 修复可从子会话日志捞回中断前已完成的步骤。
+- **`foreach` 扇出与成本账**：并发上限受 `defaultConcurrency` 控制（1–16，默认 4），支持展开子步骤查看输出、报错与 token 用量。
 
 ## 一个 workflow 长这样
 
@@ -21,28 +20,26 @@ format: dsh-workflow
 version: 1
 
 name: hello
-description: 最小冒烟 workflow。
+description: 最小独立冒烟 workflow。
 
 steps:
   - id: greet
-    executor:
-      agent: workhorse        # 任意 ~/.dsh/agents/<name>.md 里的 roster agent
     prompt: |
       Reply with exactly this line and nothing else: workflow hello OK
     acceptance:
       - output-matches: "workflow hello OK"
 ```
 
-更多样例与完整规格在 GitHub 上：
+更多样例与规格在 GitHub 上：
 
 - [examples/hello.workflow.yaml](https://github.com/fan56/dsh-workflow/blob/main/examples/hello.workflow.yaml)
-- [examples/fan.workflow.yaml](https://github.com/fan56/dsh-workflow/blob/main/examples/fan.workflow.yaml)——结构化 seed 加限并发 `foreach` 扇出
-- [examples/dsh-plugin-wave.workflow.yaml](https://github.com/fan56/dsh-workflow/blob/main/examples/dsh-plugin-wave.workflow.yaml)——v1 验收用的迁移流水线
-- [docs/SPEC.md](https://github.com/fan56/dsh-workflow/blob/main/docs/SPEC.md)——架构、引擎规则、运行治理
+- [examples/fan.workflow.yaml](https://github.com/fan56/dsh-workflow/blob/main/examples/fan.workflow.yaml)
+- [examples/dsh-plugin-wave.workflow.yaml](https://github.com/fan56/dsh-workflow/blob/main/examples/dsh-plugin-wave.workflow.yaml)
+- [docs/SPEC.md](https://github.com/fan56/dsh-workflow/blob/main/docs/SPEC.md)
 
 ## 安装
 
-要求 dsh >= 0.3.0-rc.1（0.3.0-rc 线），且 `~/.dsh/agents/` 里有 roster agent。
+要求 dsh >= 0.3.0-rc.1（`<0.4.0`）。无需 roster 文件，也不依赖其他外部插件。
 
 Web：
 
@@ -56,16 +53,21 @@ Desktop：
 dsh plugin --profile desktop add @aiwayds/dsh-workflow
 ```
 
-装完重启 dsh。
+装完重启 dsh 即可使用。
 
-## 开启
+## 配置项
 
-| 场景 | 做什么 |
+| 配置键 | 默认值 | 说明 |
+|---|---|---|
+| `navbarEntry` | `auto` | 左侧栏入口（`auto`、`show`、`hide`） |
+| `defaultConcurrency` | `4` | 默认 `foreach` 并发上限（`1`–`16`） |
+| `maxRetainedRuns` | `100` | 清理时默认保留的终态运行数（`5`–`1000`） |
+| `showSessionActivity` | `true` | 是否在会话活动面板显示实时运行状态 |
+
+## 使用方式
+
+| 入口 | 做什么 |
 |---|---|
-| 创建 | 让 agent 写一个 `<name>.workflow.yaml` 进个人库 `~/.dsh/workflows/`，或从样例抄一个 |
-| 选择与运行 | `/wf` 弹选择卡；`/workflow run <文件> [--wait]` 跑文件（默认后台） |
-| 检查 | `/workflow runs` 列最近运行；`/workflow show <runId>` 打印每步状态、token 与报错 |
-| 续跑 | `/workflow resume <runId>` 重放已完成步；`/workflow rerun <runId>` 全新重跑 |
-| 管理 | `/workflow stop [runId]`；`/workflow prune [--keep N]`（默认 100） |
-
-没有配置键：治理默认值内建（扇出并发 4，prune 保留 100 条运行）。定时调度是 dsh-cron 的事——v1 只做按需运行。
+| Web / Desktop 面板 | 点左侧栏「工作流」创建、编辑、运行、确认、续跑、重跑或清理 |
+| `/wf` 与命令 | `/wf` 选择器、`/workflow run <名称\|文件> [--wait]`、`/workflow confirm <runId> <stepId> <approve\|skip\|stop>`、`/workflow runs`、`/workflow show <runId>`、`/workflow resume <runId>`、`/workflow stop [runId]`、`/workflow prune [--keep N]` |
+| 自然语言 | `workflow_run` / `workflow_manage` 工具与 `dsh-workflow-config` 指南处处可用 |

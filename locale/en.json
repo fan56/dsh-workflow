@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh-workflow",
-    "description": "Declarative YAML workflows for dsh: named, reviewable, resumable pipelines.",
+    "description": "Declarative YAML workflows for dsh: standalone Web/Desktop UI, resumable pipelines, and live monitoring.",
     "detail": "detail/DETAIL.md"
   }
 }

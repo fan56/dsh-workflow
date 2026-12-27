@@ -102,7 +102,7 @@ export interface DispatchFactoryOptions {
   provider?: string
   /** Child lifecycle callbacks for the session projection (pair per attempt). */
   events?: {
-    childStarted(childId: SessionId, label: string): void
+    childStarted(childId: SessionId, label: string, phase?: string): void
     childSettled(childId: SessionId, stopReason: string): void
   }
 }
@@ -128,10 +128,14 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
   const provider = factoryOptions.provider ?? 'spawn'
   const warn = host.logger?.warn ?? ((message: string) => console.warn(`[dsh-workflow] dispatch: ${message}`))
   return async (request) => {
-    // Roster authority: re-read per dispatch (the roster is user-owned and
-    // mutable at runtime). A missing/broken file fails the step fast.
-    const agent = resolveAgent(factoryOptions.agentsDir, request.agentName)
-    const deep = agent.meta.deep
+    // Standalone mode: omitting `agentName` or passing `'default'` skips
+    // `~/.dsh/agents/*.md` completely and inherits parent session defaults.
+    // Roster mode: re-read per dispatch (mutable at runtime; missing/broken
+    // file fails fast without retry).
+    const useRoster = request.agentName !== undefined && request.agentName !== '' && request.agentName !== 'default'
+    const agent = useRoster ? resolveAgent(factoryOptions.agentsDir, request.agentName!) : undefined
+    const deep = request.deep ?? agent?.meta.deep ?? 1
+    const persona = request.persona ?? agent?.body
 
     // Routing: explicit step overrides over the agent file's frontmatter.
     // A frontmatter route is `provider/model` and must be SPLIT — passing the
@@ -139,10 +143,10 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
     // "provider/model" under the current provider (real-host verified failure).
     const routeOverride = request.model !== undefined
       ? splitModelRoute(request.model)
-      : agent.meta.model !== undefined
+      : agent?.meta.model !== undefined
         ? splitModelRoute(agent.meta.model)
         : {}
-    const effectiveThinking = request.thinking ?? agent.meta.thinking
+    const effectiveThinking = request.thinking ?? agent?.meta.thinking
     const agentOptions = {
       ...(routeOverride.provider !== undefined ? { provider: routeOverride.provider } : {}),
       ...(routeOverride.model !== undefined ? { model: routeOverride.model } : {}),
@@ -156,7 +160,13 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
 
     const childId = randomUUID() as unknown as SessionId
     const label = `[wf] ${factoryOptions.runId}/${request.label}`
-    reserveChildComposition(childId, factoryOptions.parent.id as SessionId, { persona: agent.body, ...(toolFilter !== undefined ? { toolFilter } : {}) })
+    const needsComposition = persona !== undefined || toolFilter !== undefined
+    if (needsComposition) {
+      reserveChildComposition(childId, factoryOptions.parent.id as SessionId, {
+        ...(persona !== undefined ? { persona } : { persona: '' }),
+        ...(toolFilter !== undefined ? { toolFilter } : {}),
+      })
+    }
 
     let activation: Awaited<ReturnType<DispatchHost['subagents']['startActivation']>>
     try {
@@ -199,11 +209,11 @@ export function createDispatch(host: DispatchHost, factoryOptions: DispatchFacto
       activation = await host.subagents.startActivation(spec)
     } catch (error) {
       // Failed before the start edge — the parked composition is unreachable.
-      releaseChildComposition(childId)
+      if (needsComposition) releaseChildComposition(childId)
       throw error
     }
 
-    factoryOptions.events?.childStarted(activation.childId, request.label)
+    factoryOptions.events?.childStarted(activation.childId, request.label, request.phase)
     try {
       const result = await activation.result
       factoryOptions.events?.childSettled(activation.childId, result.stopReason)
