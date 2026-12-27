@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (2026-12-27)
+
+### Added
+- **Adapt to DSH `0.4.0-rc.1` Plugin Detail `设置` tab (`plugins.bundle.config`):**
+  - Register `plugins.bundle.config` under `@aiwayds/dsh-workflow` sharing `RowPage` with `defaultTab: 'settings'` and `formSource` bound (no `standalone: true`), keeping `plugins.row.config` and the 3-effect contract intact.
+  - Existing `navbarEntry` (`auto` / `show` / `hide`) continues to toggle `sidebar.panellist` and `sidebar.panellist.trailing`.
+
 ## 0.3.0 (2026-12-27)
 
 ### Added
